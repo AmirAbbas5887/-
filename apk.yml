@@ -1,0 +1,83 @@
+name: Build APK
+on: [push, workflow_dispatch]
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: 17}
+      - uses: gradle/actions/setup-gradle@v4
+        with: {gradle-version: '8.7'}
+      - name: Create Android project
+        run: |
+          A=app/src/main
+          mkdir -p $A/assets $A/java/ir/garage/cg125
+          npm pack three@0.160.0 && tar xzf three-0.160.0.tgz && mv package $A/assets/three
+          sed 's#https://cdn.jsdelivr.net/npm/three@0.160.0/#./three/#g' index.html > $A/assets/index.html
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          EOF
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.2' }
+          android {
+            namespace 'ir.garage.cg125'
+            compileSdk 34
+            defaultConfig { applicationId 'ir.garage.cg125'; minSdk 24; targetSdk 34; versionCode 1; versionName '1.0' }
+          }
+          EOF
+          cat > $A/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.INTERNET"/>
+            <application android:label="گاراژ CG125" android:hardwareAccelerated="true">
+              <activity android:name=".MainActivity" android:exported="true"
+                android:screenOrientation="sensorLandscape" android:configChanges="orientation|screenSize|keyboardHidden"
+                android:theme="@android:style/Theme.NoTitleBar.Fullscreen">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          EOF
+          cat > $A/java/ir/garage/cg125/MainActivity.java <<'EOF'
+          package ir.garage.cg125;
+          import android.app.Activity;
+          import android.os.Bundle;
+          import android.view.View;
+          import android.view.WindowManager;
+          import android.webkit.*;
+
+          public class MainActivity extends Activity {
+            protected void onCreate(Bundle state) {
+              super.onCreate(state);
+              getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+              WebView web = new WebView(this);
+              web.getSettings().setJavaScriptEnabled(true);
+              web.getSettings().setDomStorageEnabled(true);
+              web.setWebViewClient(new WebViewClient() {
+                public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest r) {
+                  if (!"app.local".equals(r.getUrl().getHost())) return null;
+                  String p = r.getUrl().getPath().substring(1);
+                  try {
+                    String mime = p.endsWith(".js") ? "text/javascript" : "text/html";
+                    return new WebResourceResponse(mime, "utf-8", getAssets().open(p));
+                  } catch (Exception e) { return null; }
+                }
+              });
+              setContentView(web);
+              web.loadUrl("https://app.local/index.html");
+            }
+            public void onWindowFocusChanged(boolean focus) {
+              super.onWindowFocusChanged(focus);
+              if (focus) getWindow().getDecorView().setSystemUiVisibility(
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY | View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION);
+            }
+          }
+          EOF
+      - run: gradle assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with: {name: garage-cg125-apk, path: app/build/outputs/apk/debug/app-debug.apk}
